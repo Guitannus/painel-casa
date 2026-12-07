@@ -196,6 +196,9 @@ input[type=range]:disabled{opacity:.35}
 .sp-ru{word-break:break-all;color:var(--text);user-select:all;-webkit-user-select:all}
 
 /* clima */
+.temp-big{font-family:var(--font-display);font-weight:700;font-size:64px;line-height:1;font-variant-numeric:tabular-nums}
+.temp-big small{font-size:28px;font-weight:600;color:var(--muted)}
+.temp-place{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px}
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .stat{background:var(--surface-2);border-radius:14px;padding:12px}
 .stat .k{font-size:12px;color:var(--muted)}
@@ -460,15 +463,32 @@ input[type=range]:disabled{opacity:.35}
           '<div class="ctl '+(a.on?'':'dim')+'"><span class="lbl">Modo</span>'+seg('ac-mode',['Frio','Ventilar','Seco','Auto'],a.mode)+
           '<span class="lbl">Ventilação</span>'+seg('ac-fan',['Baixa','Média','Alta','Auto'],a.fan)+'</div>';
       }},
-    climate:{title:'Clima e energia',icon:'thermo',size:'m',
-      sub:function(){return 'Sala · agora'},
+    climate:{title:'Temperatura',icon:'thermo',size:'m',
+      sub:function(){var c=CL.loc;return c?c.name:'Escolha o local'},
       body:function(){
-        var tot=USE.reduce(function(a,b){return a+b},0).toFixed(1).replace('.',',');
-        return '<div class="stats">'+
-          '<div class="stat"><div class="k">Temperatura</div><div class="v">24,6°</div></div>'+
-          '<div class="stat"><div class="k">Umidade</div><div class="v">58<small>%</small></div></div>'+
-          '<div class="stat"><div class="k">Últimas 24 h</div><div class="v">'+tot+' <small>kWh</small></div></div></div>'+
-          '<div><span class="lbl">Consumo por hora</span>'+spark()+'</div>';
+        var c=CL.loc,h='';
+        if(c){
+          h+='<div><div class="temp-big">'+(CL.temp==null?'–':fmtT(CL.temp)+'<small>°C</small>')+'</div>'+
+             '<div class="temp-place">'+ic('thermo',16)+'<span>'+(CL.error?esc(CL.error):CL.temp==null?'Carregando…':esc((WCODE[CL.code]||'Agora')+(CL.feel!=null?' · sensação '+fmtT(CL.feel)+'°':'')))+'</span></div></div>';
+          if(CL.temp!=null){
+            h+='<div class="stats">'+
+              '<div class="stat"><div class="k">Umidade</div><div class="v">'+Math.round(CL.hum)+'<small>%</small></div></div>'+
+              '<div class="stat"><div class="k">Vento</div><div class="v">'+Math.round(CL.wind)+' <small>km/h '+compass(CL.dir)+'</small></div></div>'+
+              '<div class="stat"><div class="k">Chuva hoje</div><div class="v">'+(CL.pop==null?'–':CL.pop+'<small>%</small>')+'</div>'+(CL.rain>0?'<div class="k">'+fmtT(CL.rain)+' mm agora</div>':'')+'</div></div>';
+          }
+        }else{
+          h+='<p class="note">Escolha onde você está para ver a temperatura real.</p>';
+        }
+        if(CL.msg)h+='<p class="note">'+esc(CL.msg)+'</p>';
+        if(CL.results.length){
+          h+='<div class="list">'+CL.results.map(function(r,i){
+            return '<div class="item"><div class="nm"><b>'+esc(r.name)+'</b><span class="st">'+esc(r.where)+'</span></div><button type="button" class="btn" data-act="clima-pick" data-id="'+i+'">Usar</button></div>';
+          }).join('')+'</div>';
+        }
+        h+='<div class="sp-connect"><span class="lbl">Local</span>'+
+           '<input type="text" class="sp-client" id="climaQ" placeholder="Buscar cidade" autocomplete="off" aria-label="Buscar cidade">'+
+           '<div class="row"><button type="button" class="btn" data-act="clima-search">Buscar</button><button type="button" class="btn primary" data-act="clima-gps">Usar minha localização</button></div></div>';
+        return h;
       }},
     plugs:{title:'Tomadas',icon:'plug',size:'m',
       sub:function(){
@@ -609,6 +629,9 @@ input[type=range]:disabled{opacity:.35}
         if(tu.indexOf('https://')!==0||!tk){toast('Cole o endereço do servidor (https://...) e a chave do painel');break}
         try{localStorage.setItem('tuya-url',tu);localStorage.setItem('tuya-key',tk)}catch(e){toast('O navegador bloqueou o armazenamento');break}
         TU.state='idle';TU.devices=[];refresh('tuya','plugs','lights');tuyaStart();break;
+      case 'clima-search':climaSearch(($('#climaQ')||{value:''}).value);break;
+      case 'clima-gps':climaGps();break;
+      case 'clima-pick':var cr=CL.results[+id];if(cr)climaSetLoc({name:cr.name,lat:cr.lat,lon:cr.lon});break;
       case 'tuya-refresh':tuyaLoad();break;
       case 'tuya-lights-on':case 'tuya-lights-off':
         var want=a==='tuya-lights-on';
@@ -688,6 +711,7 @@ input[type=range]:disabled{opacity:.35}
   grid.addEventListener('input',function(e){
     if(e.target.id==='spClient'){try{localStorage.setItem('sp-client',e.target.value.trim())}catch(x){}}
   });
+  grid.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.id==='climaQ'){e.preventDefault();climaSearch(e.target.value)}});
   grid.addEventListener('pointerdown',function(e){if(e.target.type==='range')spDrag=true});
   document.addEventListener('pointerup',function(){setTimeout(function(){spDrag=false},300)});
 
@@ -928,6 +952,61 @@ input[type=range]:disabled{opacity:.35}
   function tuyaStart(){tuyaLoad();if(!tuyaTimer)tuyaTimer=setInterval(tuyaLoad,20000)}
   function tuyaBoot(){var c=tuyaCfg();if(c.url&&c.key)tuyaStart()}
 
+  /* ---------- Temperatura real (Open-Meteo) ---------- */
+  var CL={loc:null,temp:null,hum:null,wind:null,dir:null,rain:null,pop:null,feel:null,code:null,error:'',msg:'',results:[]},clTimer=null;
+  try{var _cl=JSON.parse(localStorage.getItem('clima-loc')||'null');if(_cl&&typeof _cl.lat==='number'&&typeof _cl.lon==='number'&&typeof _cl.name==='string')CL.loc=_cl}catch(e){}
+  var WCODE={0:'Céu limpo',1:'Quase limpo',2:'Parcialmente nublado',3:'Nublado',45:'Neblina',48:'Neblina',51:'Garoa fraca',53:'Garoa',55:'Garoa forte',56:'Garoa gelada',57:'Garoa gelada',61:'Chuva fraca',63:'Chuva',65:'Chuva forte',66:'Chuva gelada',67:'Chuva gelada',71:'Neve fraca',73:'Neve',75:'Neve forte',77:'Neve',80:'Pancadas fracas',81:'Pancadas de chuva',82:'Pancadas fortes',85:'Neve',86:'Neve',95:'Trovoadas',96:'Trovoadas com granizo',99:'Trovoadas com granizo'};
+  function compass(d){return ['N','NE','L','SE','S','SO','O','NO'][Math.round(d/45)%8]}
+  function fmtT(v){return (Math.round(v*10)/10).toFixed(1).replace('.',',')}
+  function climaSetLoc(loc){
+    CL.loc=loc;CL.temp=null;CL.error='';CL.msg='';CL.results=[];
+    try{localStorage.setItem('clima-loc',JSON.stringify(loc))}catch(e){}
+    refresh('climate');climaLoad();
+  }
+  function climaLoad(){
+    if(!CL.loc)return;
+    var c=CL.loc;
+    fetch('https://api.open-meteo.com/v1/forecast?latitude='+c.lat+'&longitude='+c.lon+'&current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,wind_direction_10m&daily=precipitation_probability_max&timezone=auto')
+      .then(function(r){if(!r.ok)throw new Error('erro '+r.status);return r.json()})
+      .then(function(j){
+        if(!j.current||typeof j.current.temperature_2m!=='number')throw new Error('sem dados');
+        var cu=j.current;
+        CL.temp=cu.temperature_2m;CL.feel=cu.apparent_temperature;CL.hum=cu.relative_humidity_2m;CL.rain=cu.precipitation;
+        CL.wind=cu.wind_speed_10m;CL.dir=cu.wind_direction_10m;CL.code=cu.weather_code;
+        CL.pop=j.daily&&j.daily.precipitation_probability_max?j.daily.precipitation_probability_max[0]:null;
+        CL.error='';
+        if(!document.activeElement||document.activeElement.id!=='climaQ')refresh('climate');
+      })
+      .catch(function(){CL.error='Não consegui buscar a temperatura';if(CL.temp==null)refresh('climate')});
+  }
+  function climaSearch(q){
+    q=(q||'').trim();
+    if(q.length<2){CL.msg='Digite o nome da cidade';refresh('climate');return}
+    CL.msg='Buscando…';refresh('climate');
+    fetch('https://geocoding-api.open-meteo.com/v1/search?name='+encodeURIComponent(q)+'&count=5&language=pt&format=json')
+      .then(function(r){if(!r.ok)throw new Error('erro');return r.json()})
+      .then(function(j){
+        CL.results=(j.results||[]).map(function(r){return {name:r.name,where:[r.admin1,r.country].filter(Boolean).join(', '),lat:r.latitude,lon:r.longitude}});
+        CL.msg=CL.results.length?'':'Nenhuma cidade encontrada';refresh('climate');
+      })
+      .catch(function(){CL.msg='Não consegui buscar agora';refresh('climate')});
+  }
+  function climaGps(){
+    if(!navigator.geolocation){CL.msg='Este aparelho não oferece localização';refresh('climate');return}
+    CL.msg='Descobrindo onde você está…';refresh('climate');
+    navigator.geolocation.getCurrentPosition(function(pos){
+      var lat=pos.coords.latitude,lon=pos.coords.longitude;
+      fetch('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude='+lat+'&longitude='+lon+'&localityLanguage=pt')
+        .then(function(r){return r.json()})
+        .then(function(j){climaSetLoc({name:j.city||j.locality||j.principalSubdivision||'Minha localização',lat:lat,lon:lon})})
+        .catch(function(){climaSetLoc({name:'Minha localização',lat:lat,lon:lon})});
+    },function(err){
+      CL.msg=err&&err.code===1?'Permissão negada. Libere a localização para este site nos Ajustes ou busque a cidade.':'Não consegui descobrir a localização. Busque a cidade.';
+      refresh('climate');
+    },{enableHighAccuracy:false,timeout:15000,maximumAge:600000});
+  }
+  function climaBoot(){if(CL.loc){climaLoad();clTimer=setInterval(climaLoad,600000)}else{clTimer=setInterval(climaLoad,600000)}}
+
   /* ---------- início ---------- */
   applyAccent();
   $('#editIc').innerHTML=ic('edit',18);
@@ -935,6 +1014,7 @@ input[type=range]:disabled{opacity:.35}
   renderGrid();
   spBoot();
   tuyaBoot();
+  climaBoot();
   setInterval(paintHeader,20000);
 })();
 </script>
