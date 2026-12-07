@@ -408,6 +408,23 @@ input[type=range]:disabled{opacity:.35}
           '<div class="sp-vol">'+ic('speaker',18)+'<input type="range" min="0" max="100" value="'+m.vol+'" data-range="vol" aria-label="Volume da música" style="--v:'+m.vol+'%"><span class="vol-val">'+m.vol+'%</span></div>'+
           (live?'<div class="row"><button type="button" class="btn ghost" data-act="sp-out">Desconectar do Spotify</button></div>':connectBlock());
       }},
+    tuya:{title:'Aparelhos reais',icon:'plug',size:'m',
+      sub:function(){
+        var c=tuyaCfg();
+        if(!c.url||!c.key)return 'Não conectado';
+        if(TU.state==='error')return 'Erro ao conectar';
+        if(TU.state==='ok')return TU.devices.length+(TU.devices.length===1?' aparelho':' aparelhos')+' na conta Tuya';
+        return 'Carregando';
+      },
+      body:function(){
+        var c=tuyaCfg();
+        if(!c.url||!c.key)return tuyaConnectBlock();
+        var h='';
+        if(TU.state==='error')h+='<p class="note">'+esc(TU.error)+'</p>';
+        else if(TU.state!=='ok')h+='<p class="note">Carregando aparelhos…</p>';
+        else h+=TU.devices.length?'<div class="list">'+TU.devices.map(tuyaRow).join('')+'</div>':'<p class="note">Nenhum aparelho na conta vinculada.</p>';
+        return h+'<div class="row"><button type="button" class="btn" data-act="tuya-refresh">Atualizar</button><button type="button" class="btn ghost" data-act="tuya-out">Desconectar</button></div>';
+      }},
     tv:{title:'TV da sala',icon:'tv',size:'m',
       sub:function(){return S.tv.on?'Ligada · '+S.tv.src:'Desligada · controle infravermelho'},
       head:function(){return powerBtn('tv-power',S.tv.on,'Ligar ou desligar a TV')},
@@ -469,7 +486,7 @@ input[type=range]:disabled{opacity:.35}
 
   /* ---------- layout salvo do usuário ---------- */
   var KEY='painel-casa-v1';
-  var DEFAULT_L={order:['lights','spotify','scenes','tv','ac','climate'],sizes:{},accent:'#f2b45a',name:'Minha casa'};
+  var DEFAULT_L={order:['lights','spotify','tuya','scenes','tv','ac','climate'],sizes:{},accent:'#f2b45a',name:'Minha casa',tuyaAdded:true};
   var L=JSON.parse(JSON.stringify(DEFAULT_L));
   try{
     var raw=JSON.parse(localStorage.getItem(KEY)||'null');
@@ -478,9 +495,11 @@ input[type=range]:disabled{opacity:.35}
       L.sizes=raw.sizes||{};
       if(raw.accent)L.accent=raw.accent;
       if(typeof raw.name==='string')L.name=raw.name;
+      L.tuyaAdded=!!raw.tuyaAdded;
     }
   }catch(e){}
   function save(){try{localStorage.setItem(KEY,JSON.stringify(L))}catch(e){}}
+  if(!L.tuyaAdded){if(L.order.indexOf('tuya')<0)L.order.splice(Math.min(2,L.order.length),0,'tuya');L.tuyaAdded=true;save()}
 
   var grid=$('#grid'),editing=false;
   var ACCENTS=[['Âmbar','#f2b45a'],['Turquesa','#4fd1c5'],['Violeta','#a496ff'],['Coral','#ff8a78']];
@@ -576,6 +595,26 @@ input[type=range]:disabled{opacity:.35}
       case 'prev':if(S.music.live){spCmd('POST','/me/player/previous');break}if(S.music.pos>4){S.music.pos=0}else{skip(-1)}refresh('spotify');break;
       case 'shuffle':S.music.shuffle=!S.music.shuffle;refresh('spotify');toast('Aleatório '+(S.music.shuffle?'ligado':'desligado'));if(S.music.live)spCmd('PUT','/me/player/shuffle?state='+S.music.shuffle);break;
       case 'repeat':var nx={off:'context',context:'track',track:'off'}[S.music.repeat];S.music.repeat=nx;refresh('spotify');toast('Repetir: '+RLAB[nx]);if(S.music.live)spCmd('PUT','/me/player/repeat?state='+nx);break;
+      case 'tuya-connect':
+        var tu=($('#tuyaUrl')||{value:''}).value.trim().replace(/\/+$/,''),tk=($('#tuyaKey')||{value:''}).value.trim();
+        if(tu.indexOf('https://')!==0||!tk){toast('Cole o endereço do servidor (https://...) e a chave do painel');break}
+        try{localStorage.setItem('tuya-url',tu);localStorage.setItem('tuya-key',tk)}catch(e){toast('O navegador bloqueou o armazenamento');break}
+        TU.state='idle';TU.devices=[];refresh('tuya');tuyaStart();break;
+      case 'tuya-refresh':tuyaLoad();break;
+      case 'tuya-out':
+        try{localStorage.removeItem('tuya-url');localStorage.removeItem('tuya-key')}catch(e){}
+        if(tuyaTimer){clearInterval(tuyaTimer);tuyaTimer=null}
+        TU.state='idle';TU.devices=[];TU.error='';refresh('tuya');toast('Desconectado do servidor Tuya');break;
+      case 'tuya-toggle':
+        var dv=TU.devices.filter(function(x){return x.id===id})[0];
+        if(!dv)break;
+        var tcode=b.dataset.code,ts=dv.status.filter(function(x){return x.code===tcode})[0];
+        if(!ts)break;
+        ts.value=!ts.value;refresh('tuya');
+        tuyaApi('/devices/'+id+'/commands',{method:'POST',body:JSON.stringify({commands:[{code:tcode,value:ts.value}]})})
+          .then(function(){setTimeout(tuyaLoad,1500)})
+          .catch(function(e){toast('Tuya: '+e.message);tuyaLoad()});
+        break;
       case 'sp-connect':spLogin();break;
       case 'sp-out':spLogout();break;
       case 'plug':l=S.plugs.filter(function(x){return x.id===id})[0];l.on=!l.on;refresh('plugs');break;
@@ -800,12 +839,50 @@ input[type=range]:disabled{opacity:.35}
     if(t.access||t.refresh)spGoLive();
   }
 
+  /* ---------- Tuya, pelo servidor no Cloudflare ---------- */
+  var TU={devices:[],state:'idle',error:''},tuyaTimer=null;
+  var TU_SWITCHES=['switch_1','switch_led','switch'];
+  function tuyaCfg(){
+    try{return {url:(localStorage.getItem('tuya-url')||'').replace(/\/+$/,''),key:localStorage.getItem('tuya-key')||''}}
+    catch(e){return {url:'',key:''}}
+  }
+  function tuyaApi(path,opts){
+    var c=tuyaCfg();opts=opts||{};
+    opts.headers={'x-panel-key':c.key,'Content-Type':'application/json'};
+    return fetch(c.url+path,opts).then(function(r){
+      return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('erro '+r.status));return j});
+    });
+  }
+  function tuyaConnectBlock(){
+    return '<div class="sp-connect"><span class="lbl">Conectar ao servidor Tuya</span>'+
+      '<input type="text" class="sp-client" id="tuyaUrl" placeholder="Endereço do servidor (https://...workers.dev)" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Endereço do servidor">'+
+      '<input type="password" class="sp-client" id="tuyaKey" placeholder="Chave do painel" autocomplete="off" aria-label="Chave do painel">'+
+      '<button type="button" class="btn primary" data-act="tuya-connect">Conectar</button></div>';
+  }
+  function tuyaRow(d){
+    var sw=d.status.filter(function(x){return TU_SWITCHES.indexOf(x.code)>=0})[0];
+    var on=sw?!!sw.value:false;
+    var light=d.category==='dj'||d.category==='dd'||d.category==='xdd';
+    return '<div class="item"><span class="ico">'+ic(light?'bulb':'plug',20)+'</span><div class="nm"><b>'+esc(d.name)+'</b><span class="st">'+(!d.online?'Offline':sw?(on?'Ligado':'Desligado'):'Sem interruptor')+'</span></div>'+
+      (sw&&d.online?'<button type="button" class="sw" role="switch" aria-checked="'+on+'" aria-label="'+esc(d.name)+'" data-act="tuya-toggle" data-id="'+esc(d.id)+'" data-code="'+sw.code+'"></button>':'')+'</div>';
+  }
+  function tuyaLoad(){
+    var c=tuyaCfg();
+    if(!c.url||!c.key)return;
+    if(!TU.devices.length&&TU.state!=='loading'){TU.state='loading';refresh('tuya')}
+    tuyaApi('/devices').then(function(j){TU.devices=j.devices||[];TU.state='ok';TU.error='';refresh('tuya')})
+      .catch(function(e){TU.state='error';TU.error=e.message;refresh('tuya')});
+  }
+  function tuyaStart(){tuyaLoad();if(!tuyaTimer)tuyaTimer=setInterval(tuyaLoad,20000)}
+  function tuyaBoot(){var c=tuyaCfg();if(c.url&&c.key)tuyaStart()}
+
   /* ---------- início ---------- */
   applyAccent();
   $('#editIc').innerHTML=ic('edit',18);
   paintHeader();
   renderGrid();
   spBoot();
+  tuyaBoot();
   setInterval(paintHeader,20000);
 })();
 </script>
