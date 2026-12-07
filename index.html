@@ -375,8 +375,14 @@ input[type=range]:disabled{opacity:.35}
   var RLAB={off:'desligado',context:'álbum ou playlist',track:'música'};
   var CARDS={
     lights:{title:'Luzes',icon:'bulb',size:'l',
-      sub:function(){var n=S.lights.filter(function(l){return l.on}).length;return n+' de '+S.lights.length+' acesas'},
+      sub:function(){
+        if(tuyaLightsLive()){var tl=tuyaLights(),k=tl.filter(function(d){return d.online&&tuyaOn(d)}).length;return k+' de '+tl.length+' acesas · reais'}
+        var n=S.lights.filter(function(l){return l.on}).length;return n+' de '+S.lights.length+' acesas'},
       body:function(){
+        if(tuyaLightsLive()){
+          return '<div class="rooms">'+tuyaLights().map(tuyaRoom).join('')+'</div>'+
+          '<div class="row"><button type="button" class="btn" data-act="tuya-lights-on">Acender tudo</button><button type="button" class="btn ghost" data-act="tuya-lights-off">Apagar tudo</button></div>';
+        }
         return '<div class="rooms">'+S.lights.map(function(l){
           return '<div class="room '+(l.on?'on':'')+'">'+
             '<button type="button" class="room-main" data-act="light" data-id="'+l.id+'" aria-pressed="'+l.on+'">'+
@@ -537,7 +543,7 @@ input[type=range]:disabled{opacity:.35}
   function changed(){var had=S.scene;S.scene=null;if(had)refresh('scenes');refresh.apply(null,Array.prototype.slice.call(arguments))}
 
   function paintSummary(){
-    var on=S.lights.filter(function(l){return l.on}).length;
+    var on=tuyaLightsLive()?tuyaLights().filter(function(d){return d.online&&tuyaOn(d)}).length:S.lights.filter(function(l){return l.on}).length;
     var P=[
       [on>0?'on':'off',on+(on===1?' luz acesa':' luzes acesas')],
       [S.ac.on?'on':'off',S.ac.on?'Ar em '+S.ac.temp+'°C':'Ar desligado'],
@@ -602,18 +608,25 @@ input[type=range]:disabled{opacity:.35}
         var tu=($('#tuyaUrl')||{value:''}).value.trim().replace(/\/+$/,''),tk=($('#tuyaKey')||{value:''}).value.trim();
         if(tu.indexOf('https://')!==0||!tk){toast('Cole o endereço do servidor (https://...) e a chave do painel');break}
         try{localStorage.setItem('tuya-url',tu);localStorage.setItem('tuya-key',tk)}catch(e){toast('O navegador bloqueou o armazenamento');break}
-        TU.state='idle';TU.devices=[];refresh('tuya','plugs');tuyaStart();break;
+        TU.state='idle';TU.devices=[];refresh('tuya','plugs','lights');tuyaStart();break;
       case 'tuya-refresh':tuyaLoad();break;
+      case 'tuya-lights-on':case 'tuya-lights-off':
+        var want=a==='tuya-lights-on';
+        tuyaLights().forEach(function(x){
+          var w=tuyaSw(x);if(!w||!x.online)return;
+          w.value=want;tuyaCmd(x.id,w.code,want).catch(function(e){toast('Tuya: '+e.message)});
+        });
+        refresh('tuya','plugs','lights');paintSummary();setTimeout(tuyaLoad,1500);toast(want?'Acendendo todas':'Apagando todas');break;
       case 'tuya-out':
         try{localStorage.removeItem('tuya-url');localStorage.removeItem('tuya-key')}catch(e){}
         if(tuyaTimer){clearInterval(tuyaTimer);tuyaTimer=null}
-        TU.state='idle';TU.devices=[];TU.error='';refresh('tuya','plugs');toast('Desconectado do servidor Tuya');break;
+        TU.state='idle';TU.devices=[];TU.error='';refresh('tuya','plugs','lights');toast('Desconectado do servidor Tuya');break;
       case 'tuya-toggle':
         var dv=TU.devices.filter(function(x){return x.id===id})[0];
         if(!dv)break;
         var tcode=b.dataset.code,ts=dv.status.filter(function(x){return x.code===tcode})[0];
         if(!ts)break;
-        ts.value=!ts.value;refresh('tuya','plugs');
+        ts.value=!ts.value;refresh('tuya','plugs','lights');
         tuyaApi('/devices/'+id+'/commands',{method:'POST',body:JSON.stringify({commands:[{code:tcode,value:ts.value}]})})
           .then(function(){setTimeout(tuyaLoad,1500)})
           .catch(function(e){toast('Tuya: '+e.message);tuyaLoad()});
@@ -644,7 +657,9 @@ input[type=range]:disabled{opacity:.35}
     if(!k)return;
     var v=+r.value;
     r.style.setProperty('--v',pct(v,+r.min,+r.max)+'%');
-    if(k==='light'){
+    if(k==='tlight'){
+      r.closest('.room').querySelector('.room-val').textContent=v+'%';
+    }else if(k==='light'){
       var l=S.lights.filter(function(x){return x.id===r.dataset.id})[0];
       l.b=v;r.closest('.room').querySelector('.room-val').textContent=v+'%';
     }else if(k==='vol'){
@@ -655,6 +670,14 @@ input[type=range]:disabled{opacity:.35}
   });
   grid.addEventListener('change',function(e){
     var k=e.target.dataset.range;
+    if(k==='tlight'){
+      var td=TU.devices.filter(function(x){return x.id===e.target.dataset.id})[0],tc=e.target.dataset.code,tm=TU_BR[tc];
+      if(td&&tm){
+        var tv=Math.max(tm.mn,Math.round(tm.mx*(+e.target.value)/100)),tst=td.status.filter(function(x){return x.code===tc})[0];
+        if(tst)tst.value=tv;
+        tuyaCmd(td.id,tc,tv).then(function(){setTimeout(tuyaLoad,1500)}).catch(function(er){toast('Tuya: '+er.message);tuyaLoad()});
+      }
+    }
     if(k==='light'&&S.scene){S.scene=null;refresh('scenes')}
     if(S.music.live){
       if(k==='vol')spCmd('PUT','/me/player/volume?volume_percent='+e.target.value);
@@ -864,6 +887,28 @@ input[type=range]:disabled{opacity:.35}
   }
   function tuyaIsLight(d){return d.category==='dj'||d.category==='dd'||d.category==='xdd'}
   function tuyaPlugs(){return TU.devices.filter(function(d){return !tuyaIsLight(d)})}
+  function tuyaLights(){return TU.devices.filter(tuyaIsLight)}
+  function tuyaLightsLive(){return tuyaPlugsLive()&&tuyaLights().length>0}
+  var TU_BR={bright_value_v2:{mx:1000,mn:10},bright_value:{mx:255,mn:25}};
+  function tuyaBr(d){
+    var st=d.status.filter(function(x){return TU_BR[x.code]})[0];
+    if(!st)return null;
+    var m=TU_BR[st.code];
+    return {code:st.code,mx:m.mx,mn:m.mn,pct:Math.max(5,Math.min(100,Math.round(st.value/m.mx*100)))};
+  }
+  function tuyaSw(d){return d.status.filter(function(x){return TU_SWITCHES.indexOf(x.code)>=0})[0]}
+  function tuyaRoom(d){
+    var sw=tuyaSw(d),on=tuyaOn(d)&&d.online,br=tuyaBr(d);
+    return '<div class="room '+(on?'on':'')+'">'+
+      '<button type="button" class="room-main" '+(sw&&d.online?'data-act="tuya-toggle" data-id="'+esc(d.id)+'" data-code="'+sw.code+'"':'disabled')+' aria-pressed="'+on+'">'+
+        '<span class="bulb">'+ic('bulb',20)+'</span><span class="room-name">'+esc(d.name)+'</span>'+
+        '<span class="room-val">'+(!d.online?'Offline':on?(br?br.pct+'%':'Acesa'):'Apagada')+'</span></button>'+
+      (br?'<input type="range" min="5" max="100" value="'+br.pct+'" data-range="tlight" data-id="'+esc(d.id)+'" data-code="'+br.code+'" aria-label="Brilho da luz: '+esc(d.name)+'" '+(on?'':'disabled')+' style="--v:'+br.pct+'%">':'')+
+    '</div>';
+  }
+  function tuyaCmd(id,code,value){
+    return tuyaApi('/devices/'+id+'/commands',{method:'POST',body:JSON.stringify({commands:[{code:code,value:value}]})});
+  }
   function tuyaPlugsLive(){return TU.state==='ok'&&tuyaCfg().url&&tuyaCfg().key}
   function tuyaOn(d){var w=d.status.filter(function(x){return TU_SWITCHES.indexOf(x.code)>=0})[0];return w?!!w.value:false}
   function tuyaRow(d){
@@ -876,9 +921,9 @@ input[type=range]:disabled{opacity:.35}
   function tuyaLoad(){
     var c=tuyaCfg();
     if(!c.url||!c.key)return;
-    if(!TU.devices.length&&TU.state!=='loading'){TU.state='loading';refresh('tuya','plugs')}
-    tuyaApi('/devices').then(function(j){TU.devices=j.devices||[];TU.state='ok';TU.error='';refresh('tuya','plugs')})
-      .catch(function(e){TU.state='error';TU.error=e.message;refresh('tuya','plugs')});
+    if(!TU.devices.length&&TU.state!=='loading'){TU.state='loading';refresh('tuya','plugs','lights')}
+    tuyaApi('/devices').then(function(j){TU.devices=j.devices||[];TU.state='ok';TU.error='';if(!spDrag)refresh('tuya','plugs','lights');paintSummary()})
+      .catch(function(e){TU.state='error';TU.error=e.message;refresh('tuya','plugs','lights')});
   }
   function tuyaStart(){tuyaLoad();if(!tuyaTimer)tuyaTimer=setInterval(tuyaLoad,20000)}
   function tuyaBoot(){var c=tuyaCfg();if(c.url&&c.key)tuyaStart()}
