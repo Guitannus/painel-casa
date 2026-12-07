@@ -465,8 +465,11 @@ input[type=range]:disabled{opacity:.35}
           '<div><span class="lbl">Consumo por hora</span>'+spark()+'</div>';
       }},
     plugs:{title:'Tomadas',icon:'plug',size:'m',
-      sub:function(){var n=S.plugs.filter(function(p){return p.on}).length;return n+(n===1?' ligada':' ligadas')},
+      sub:function(){
+        if(tuyaPlugsLive()){var tp=tuyaPlugs(),k=tp.filter(function(d){return d.online&&tuyaOn(d)}).length;return k+(k===1?' ligada':' ligadas')+' · reais'}
+        var n=S.plugs.filter(function(p){return p.on}).length;return n+(n===1?' ligada':' ligadas')},
       body:function(){
+        if(tuyaPlugsLive()){var tl=tuyaPlugs();return tl.length?'<div class="list">'+tl.map(tuyaRow).join('')+'</div>':'<p class="note">Nenhuma tomada na conta Tuya.</p>'}
         return '<div class="list">'+S.plugs.map(function(p){
           return '<div class="item"><span class="ico">'+ic('plug',20)+'</span><div class="nm"><b>'+p.name+'</b><span class="st">'+(p.on?'Ligada':'Desligada')+'</span></div>'+
             '<button type="button" class="sw" role="switch" aria-checked="'+p.on+'" aria-label="'+p.name+'" data-act="plug" data-id="'+p.id+'"></button></div>';
@@ -599,18 +602,18 @@ input[type=range]:disabled{opacity:.35}
         var tu=($('#tuyaUrl')||{value:''}).value.trim().replace(/\/+$/,''),tk=($('#tuyaKey')||{value:''}).value.trim();
         if(tu.indexOf('https://')!==0||!tk){toast('Cole o endereço do servidor (https://...) e a chave do painel');break}
         try{localStorage.setItem('tuya-url',tu);localStorage.setItem('tuya-key',tk)}catch(e){toast('O navegador bloqueou o armazenamento');break}
-        TU.state='idle';TU.devices=[];refresh('tuya');tuyaStart();break;
+        TU.state='idle';TU.devices=[];refresh('tuya','plugs');tuyaStart();break;
       case 'tuya-refresh':tuyaLoad();break;
       case 'tuya-out':
         try{localStorage.removeItem('tuya-url');localStorage.removeItem('tuya-key')}catch(e){}
         if(tuyaTimer){clearInterval(tuyaTimer);tuyaTimer=null}
-        TU.state='idle';TU.devices=[];TU.error='';refresh('tuya');toast('Desconectado do servidor Tuya');break;
+        TU.state='idle';TU.devices=[];TU.error='';refresh('tuya','plugs');toast('Desconectado do servidor Tuya');break;
       case 'tuya-toggle':
         var dv=TU.devices.filter(function(x){return x.id===id})[0];
         if(!dv)break;
         var tcode=b.dataset.code,ts=dv.status.filter(function(x){return x.code===tcode})[0];
         if(!ts)break;
-        ts.value=!ts.value;refresh('tuya');
+        ts.value=!ts.value;refresh('tuya','plugs');
         tuyaApi('/devices/'+id+'/commands',{method:'POST',body:JSON.stringify({commands:[{code:tcode,value:ts.value}]})})
           .then(function(){setTimeout(tuyaLoad,1500)})
           .catch(function(e){toast('Tuya: '+e.message);tuyaLoad()});
@@ -859,6 +862,10 @@ input[type=range]:disabled{opacity:.35}
       '<input type="password" class="sp-client" id="tuyaKey" placeholder="Chave do painel" autocomplete="off" aria-label="Chave do painel">'+
       '<button type="button" class="btn primary" data-act="tuya-connect">Conectar</button></div>';
   }
+  function tuyaIsLight(d){return d.category==='dj'||d.category==='dd'||d.category==='xdd'}
+  function tuyaPlugs(){return TU.devices.filter(function(d){return !tuyaIsLight(d)})}
+  function tuyaPlugsLive(){return TU.state==='ok'&&tuyaCfg().url&&tuyaCfg().key}
+  function tuyaOn(d){var w=d.status.filter(function(x){return TU_SWITCHES.indexOf(x.code)>=0})[0];return w?!!w.value:false}
   function tuyaRow(d){
     var sw=d.status.filter(function(x){return TU_SWITCHES.indexOf(x.code)>=0})[0];
     var on=sw?!!sw.value:false;
@@ -869,9 +876,9 @@ input[type=range]:disabled{opacity:.35}
   function tuyaLoad(){
     var c=tuyaCfg();
     if(!c.url||!c.key)return;
-    if(!TU.devices.length&&TU.state!=='loading'){TU.state='loading';refresh('tuya')}
-    tuyaApi('/devices').then(function(j){TU.devices=j.devices||[];TU.state='ok';TU.error='';refresh('tuya')})
-      .catch(function(e){TU.state='error';TU.error=e.message;refresh('tuya')});
+    if(!TU.devices.length&&TU.state!=='loading'){TU.state='loading';refresh('tuya','plugs')}
+    tuyaApi('/devices').then(function(j){TU.devices=j.devices||[];TU.state='ok';TU.error='';refresh('tuya','plugs')})
+      .catch(function(e){TU.state='error';TU.error=e.message;refresh('tuya','plugs')});
   }
   function tuyaStart(){tuyaLoad();if(!tuyaTimer)tuyaTimer=setInterval(tuyaLoad,20000)}
   function tuyaBoot(){var c=tuyaCfg();if(c.url&&c.key)tuyaStart()}
